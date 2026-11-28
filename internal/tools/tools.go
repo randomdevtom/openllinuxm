@@ -106,11 +106,17 @@ func Str(v any) string {
 	}
 }
 
-func clip(s string) string {
-	if len(s) <= maxOut {
+func clip(s string) string { return clipN(s, maxOut) }
+
+// command output is capped lower: it is often a long dump, and every character of it has to be
+// read by the model (on a CPU, a 12k-character dump costs about two minutes of prompt reading)
+const maxRunOut = 4000
+
+func clipN(s string, max int) string {
+	if len(s) <= max {
 		return s
 	}
-	return s[:maxOut/2] + fmt.Sprintf("\n... [%d characters cut] ...\n", len(s)-maxOut) + s[len(s)-maxOut/2:]
+	return s[:max/2] + fmt.Sprintf("\n... [%d characters cut; narrow the command (grep, head, sed -n) to see a part] ...\n", len(s)-max) + s[len(s)-max/2:]
 }
 
 // Run executes one call in dir and returns its result text (errors included).
@@ -242,13 +248,13 @@ func Run(ctx context.Context, dir, name string, args map[string]any) (string, bo
 			}
 		}
 		if cctx.Err() == context.DeadlineExceeded {
-			return fmt.Sprintf("error: timed out after %ds\n%s", t, clip(string(out))), false
+			return fmt.Sprintf("error: timed out after %ds\n%s", t, clipN(string(out), maxRunOut)), false
 		}
 		res := strings.TrimRight(string(out), "\n")
 		if res == "" {
 			res = "(no output)"
 		}
-		return fmt.Sprintf("exit %d\n%s", code, clip(res)), code == 0
+		return fmt.Sprintf("exit %d\n%s", code, clipN(res, maxRunOut)), code == 0
 	case "web_search":
 		q := Str(args["query"])
 		if q == "" {
