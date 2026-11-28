@@ -78,6 +78,7 @@ type Agent struct {
 	log       *os.File
 	// where the conversation is saved after every step
 	sessionPath string
+	sentLen     int // messages in the last request (Quarry\'s token count covers those)
 	nCtx        int // context size last reported by nCtxSrv
 	nCtxSrv     *llm.Server
 }
@@ -180,6 +181,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 		if !a.textTools {
 			defs = tools.Defs()
 		}
+		a.sentLen = len(a.msgs)
 		res, err := a.Srv.Chat(ctx, a.Model, a.msgs, defs, a.Think, func(e llm.StreamEvent) {
 			a.Send(Delta{e.Text, e.Reasoning, e.Tool})
 		})

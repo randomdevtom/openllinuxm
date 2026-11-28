@@ -53,9 +53,25 @@ func (a *Agent) historyTokens() int {
 	return n / charsPerTok
 }
 
+// usedTokens: how much of the context the history takes. With Quarry, the real count: the
+// tokens of the last request (ctx_used) plus an estimate for what was added since. Counting
+// characters alone overestimates 2-3x on this kind of text and compacted far too early.
+func (a *Agent) usedTokens(ctx context.Context) int {
+	if a.Srv != nil && a.Srv.Kind == "quarry" && a.sentLen > 0 && a.sentLen <= len(a.msgs) {
+		if st, err := a.Srv.Stats(ctx); err == nil && st.CtxUsed > 0 {
+			n := 0
+			for _, m := range a.msgs[a.sentLen:] {
+				n += msgChars(m)
+			}
+			return st.CtxUsed + n/charsPerTok
+		}
+	}
+	return a.historyTokens()
+}
+
 // needsCompact: the history is close to filling the context
 func (a *Agent) needsCompact(ctx context.Context) bool {
-	return len(a.msgs) > keepTail+2 && float64(a.historyTokens()) > compactAt*float64(a.contextTokens(ctx))
+	return len(a.msgs) > keepTail+2 && float64(a.usedTokens(ctx)) > compactAt*float64(a.contextTokens(ctx))
 }
 
 // tooLong: the request did not fit in the context (Quarry says so in the reply text, other
@@ -170,6 +186,7 @@ func (a *Agent) Compact(ctx context.Context) (int, error) {
 		msgs = msgs[:1]
 	}
 	a.msgs = append(msgs, tail...)
+	a.sentLen = 0 // the server's count is of the old history now
 	a.sessionPath = newSessionPath()
 	a.Save()
 	a.logf("compact", summary)
