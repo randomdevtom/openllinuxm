@@ -165,6 +165,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 	a.logf("user", user)
 	defer a.Save()
 	nudges, pushed, compacts := 0, false, 0
+	seen := map[string]*seenCall{} // calls made since the last change to files: loop detection
 	for {
 		// close to the context limit: fold the older part into a summary first
 		if compacts < 3 && a.needsCompact(ctx) {
@@ -268,7 +269,14 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 					args = map[string]any{}
 				}
 			}
-			if out == "" && !goal && unaskedLook(ask, c.Function.Name, args) {
+			sig := c.Function.Name + "\x00" + canonArgs(args)
+			if prev := seen[sig]; out == "" && prev != nil && prev.n >= 2 {
+				// the same call a third time with nothing changed in between: a loop
+				prev.n++
+				out = fmt.Sprintf("blocked: you already made this exact call %d times and nothing has changed since, so the result would be the same:\n%s\n"+
+					"You are going in circles. Use that result and do the next, different step, or if the task is done, say so.", prev.n-1, clipText(prev.out, 600))
+				a.Send(Info{"loop: blocked a repeated " + c.Function.Name})
+			} else if out == "" && !goal && unaskedLook(ask, c.Function.Name, args) {
 				// it went looking around the folder although the message was not about it
 				out = "blocked: the user did not ask about files or this folder, and there are no instructions to find here. " +
 					"Answer the user's message directly, without tools."
@@ -296,8 +304,20 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 					out = "the user declined this action"
 				}
 			}
-			if !strings.HasPrefix(out, "blocked: the user did not ask") {
+			if !strings.HasPrefix(out, "blocked: ") {
 				a.Send(ToolResult{out, ok})
+				switch c.Function.Name {
+				case "write_file", "append_file", "edit_file", "delete_file":
+					seen = map[string]*seenCall{} // files changed: rereading and rerunning are fair again
+				}
+				if p := seen[sig]; p != nil {
+					p.n++
+					if p.n == 2 {
+						out += "\n[note: you made this exact call before and got this same kind of result. Do not repeat it again; move on.]"
+					}
+				} else {
+					seen[sig] = &seenCall{n: 1, out: out}
+				}
 			}
 			a.logf("tool", c.Function.Name+" "+c.Function.Arguments+" -> "+out)
 			if a.textTools {
@@ -383,4 +403,22 @@ func (a *Agent) recentAsks(cur string) string {
 // isNudge: one of chatbotNudge's messages
 func isNudge(s string) bool {
 	return strings.HasPrefix(s, "Yes, do it. Don't ask") || strings.HasPrefix(s, "Don't tell me what to run")
+}
+
+type seenCall struct {
+	n   int
+	out string
+}
+
+// canonArgs: arguments as JSON with sorted keys and trimmed strings, so the same call compares equal
+func canonArgs(args map[string]any) string {
+	m := make(map[string]any, len(args))
+	for k, v := range args {
+		if sv, ok := v.(string); ok {
+			v = strings.TrimSpace(sv)
+		}
+		m[k] = v
+	}
+	b, _ := json.Marshal(m) // encoding/json sorts map keys
+	return string(b)
 }
