@@ -376,7 +376,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 			} else if out == "" {
 				a.Send(ToolStart{Name: c.Function.Name, Summary: a.callSummary(c.Function.Name, args), Args: args})
 				allowed := true
-				if need, why := tools.NeedsConfirm(c.Function.Name, args, a.Yolo); need {
+				if need, why := tools.NeedsConfirm(a.Dir, c.Function.Name, args, a.Yolo); need {
 					reply := make(chan int, 1)
 					a.Send(Confirm{Prompt: why, Tool: c.Function.Name, Detail: a.callSummary(c.Function.Name, args), Reply: reply})
 					select {

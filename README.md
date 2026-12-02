@@ -33,7 +33,7 @@ A terminal coding assistant for **local** models. One static binary, no Python, 
   `list_files`, `delete_file`, `run`, `web_search`, `web_fetch`), with a text fallback
   for models that have none. Web search uses DuckDuckGo's HTML page: no API key.
   Edits show as diffs, file writes as previews, command output folded (Ctrl+O expands).
-- **Compact prompt**: about 60 words of system prompt plus short tool schemas, so a cold
+- **Compact prompt**: a short system prompt and short tool schemas, so a cold
   start on a CPU model takes seconds, not minutes.
 - Streaming replies, Markdown rendering, thinking folded into one live line (Ctrl+T shows
   it), a `/` command menu, input history, multi-line input, mouse scrolling.

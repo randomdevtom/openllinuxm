@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -32,7 +33,8 @@ func Defs(vision bool) []any {
 	}
 	desc := func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
 	defs := []any{
-		fn("read_file", "Read a text file.", map[string]any{"path": desc("file path")}, "path"),
+		fn("read_file", "Read a text file. Big files: pass offset (first line, from 1) and limit (lines).",
+			map[string]any{"path": desc("file path"), "offset": map[string]any{"type": "integer"}, "limit": map[string]any{"type": "integer"}}, "path"),
 		fn("write_file", "Create or overwrite a file.", map[string]any{"path": desc("file path"), "content": desc("full content")}, "path", "content"),
 		fn("append_file", "Append text to a file. Write big files in parts: write_file the first part, append_file the rest.",
 			map[string]any{"path": desc("file path"), "content": desc("text to add")}, "path", "content"),
@@ -54,7 +56,7 @@ func Defs(vision bool) []any {
 
 // fallback for servers without tool calling: the same tools as a fenced JSON block
 const TextPrompt = "\nTo use a tool, reply with ONLY:\n```tool\n{\"tool\":\"NAME\",...args}\n```\n" +
-	"Tools: read_file{path} write_file{path,content} append_file{path,content} edit_file{path,old,new} list_files{path} delete_file{path} web_search{query} web_fetch{url} run{command,timeout} view_image{path}. " +
+	"Tools: read_file{path,offset,limit} write_file{path,content} append_file{path,content} edit_file{path,old,new} list_files{path} delete_file{path} web_search{query} web_fetch{url} run{command,timeout} view_image{path}. " +
 	"One tool per reply; the result comes back as [tool_result]."
 
 var textRe = regexp.MustCompile("(?s)```tool\\s*\\n(.*?)\\n```")
@@ -80,11 +82,33 @@ func ParseText(s string) (*llm.ToolCall, error) {
 	return tc, nil
 }
 
-var dangerous = []string{"rm -rf /", "rm -rf ~", "rm -rf *", "mkfs", "dd if=", ":(){", "shutdown", "reboot", "poweroff", "> /dev/sd", "chmod -r 777 /", "sudo "}
+var dangerous = []string{"rm -rf /", "rm -rf ~", "rm -rf *", "mkfs", "dd if=", ":(){", "shutdown", "reboot", "poweroff", "> /dev/sd", "chmod -r 777 /", "sudo ",
+	"rm -fr", "rm -r -f", "rm -rf $home", "rm -rf ./", "rm -rf .", "rm -rf ..", "-delete", "git reset --hard", "git clean -f", "git push -f", "git push --force",
+	"| sh", "| bash", "|sh", "|bash", "crontab -r", "systemctl stop", "systemctl disable", "kill -9 -1", "pkill"}
+
+// outside: path p (as the tools resolve it) is not inside dir
+func outside(dir, p string) bool {
+	if p == "" {
+		return false
+	}
+	if strings.HasPrefix(p, "~") {
+		return true
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(dir, p)
+	}
+	rel, err := filepath.Rel(dir, filepath.Clean(p))
+	return err != nil || rel == ".." || strings.HasPrefix(rel, "../")
+}
 
 // NeedsConfirm says whether a call must be approved first, and why.
-func NeedsConfirm(name string, args map[string]any, yolo bool) (bool, string) {
+func NeedsConfirm(dir, name string, args map[string]any, yolo bool) (bool, string) {
 	switch name {
+	case "write_file", "append_file", "edit_file":
+		// inside the project it just works; a write anywhere else (~/.bashrc, ~/.ssh) asks, yolo or not
+		if outside(dir, Str(args["path"])) {
+			return true, name + " outside the working folder: " + Str(args["path"])
+		}
 	case "delete_file":
 		return true, "delete " + Str(args["path"])
 	case "run":
@@ -151,7 +175,7 @@ func Run(ctx context.Context, dir, name string, args map[string]any) (string, bo
 		if err != nil {
 			return fail(err)
 		}
-		return clip(string(b)), true
+		return readText(b, num(args["offset"]), num(args["limit"]))
 	case "write_file":
 		path, content := p(), Str(args["content"])
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -183,7 +207,13 @@ func Run(ctx context.Context, dir, name string, args map[string]any) (string, bo
 		case old == "":
 			return "error: old is empty", false
 		case n == 0:
-			return "error: old text not found; read_file and copy it exactly", false
+			if fixed, ok := looseReplace(s, old, nw); ok {
+				if err := os.WriteFile(path, []byte(fixed), 0o644); err != nil {
+					return fail(err)
+				}
+				return "edited " + Str(args["path"]) + " (matched with different indentation/spacing)", true
+			}
+			return "error: old text not found." + nearest(s, old), false
 		case n > 1:
 			return fmt.Sprintf("error: old text occurs %d times; include more context", n), false
 		}
@@ -286,4 +316,160 @@ func Run(ctx context.Context, dir, name string, args map[string]any) (string, bo
 		return "image: " + Str(args["path"]), true
 	}
 	return fmt.Sprintf("error: unknown tool %q", name), false
+}
+
+// num reads an integer argument (JSON numbers arrive as float64, some models send strings)
+func num(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(x))
+		return n
+	}
+	return 0
+}
+
+// readText returns a file's text, or a window of its lines. A file too big to send whole shows
+// its start and end and says how to read the rest, instead of silently cutting the middle.
+func readText(b []byte, offset, limit int) (string, bool) {
+	head := b
+	if len(head) > 8192 {
+		head = head[:8192]
+	}
+	if bytes.IndexByte(head, 0) >= 0 {
+		return fmt.Sprintf("error: binary file (%d bytes), not shown", len(b)), false
+	}
+	s := string(b)
+	if offset <= 0 && limit <= 0 && len(s) <= maxOut {
+		return s, true
+	}
+	lines := strings.SplitAfter(s, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	total := len(lines)
+	if offset <= 0 && limit <= 0 { // too big: the start, the end, and the line count
+		out := clip(s)
+		return out + fmt.Sprintf("\n[file has %d lines; read the cut part with offset and limit]", total), true
+	}
+	if offset < 1 {
+		offset = 1
+	}
+	if offset > total {
+		return fmt.Sprintf("error: offset %d is past the end (the file has %d lines)", offset, total), false
+	}
+	end := total
+	if limit > 0 && offset-1+limit < total {
+		end = offset - 1 + limit
+	}
+	var w strings.Builder
+	n := offset - 1
+	for ; n < end && w.Len() < maxOut; n++ {
+		w.WriteString(lines[n])
+	}
+	if n < total {
+		fmt.Fprintf(&w, "\n[lines %d-%d of %d]", offset, n, total)
+	}
+	return w.String(), true
+}
+
+// looseReplace: when the exact text is not found, a match that differs only in the whitespace at
+// the ends of lines and in indentation, if there is exactly one, is replaced (re-indented the
+// same way). Small models often get the indentation of a snippet slightly wrong.
+func looseReplace(s, old, nw string) (string, bool) {
+	norm := func(l string) string { return strings.TrimSpace(l) }
+	ol := strings.Split(strings.Trim(old, "\n"), "\n")
+	if len(ol) == 0 || strings.TrimSpace(old) == "" {
+		return "", false
+	}
+	sl := strings.Split(s, "\n")
+	found := -1
+	for i := 0; i+len(ol) <= len(sl); i++ {
+		ok := true
+		for j := range ol {
+			if norm(sl[i+j]) != norm(ol[j]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			if found >= 0 {
+				return "", false // not unique
+			}
+			found = i
+		}
+	}
+	if found < 0 {
+		return "", false
+	}
+	// re-indent: the file's indentation of the first line replaces the snippet's
+	indent := func(l string) string { return l[:len(l)-len(strings.TrimLeft(l, " \t"))] }
+	fileInd, oldInd := indent(sl[found]), indent(ol[0])
+	nl := strings.Split(strings.Trim(nw, "\n"), "\n")
+	for i, l := range nl {
+		if strings.HasPrefix(l, oldInd) {
+			nl[i] = fileInd + l[len(oldInd):]
+		}
+	}
+	if strings.Trim(nw, "\n") == "" {
+		nl = nil
+	}
+	out := append(append(append([]string{}, sl[:found]...), nl...), sl[found+len(ol):]...)
+	return strings.Join(out, "\n"), true
+}
+
+// nearest shows the lines of the file closest to the snippet's first line, numbered, so the
+// model can copy them without reading the whole file again
+func nearest(s, old string) string {
+	first := ""
+	for _, l := range strings.Split(old, "\n") {
+		if t := strings.TrimSpace(l); t != "" {
+			first = t
+			break
+		}
+	}
+	if first == "" {
+		return ""
+	}
+	sl := strings.Split(s, "\n")
+	best, bestScore := -1, 0
+	for i, l := range sl {
+		if sc := common(strings.TrimSpace(l), first); sc > bestScore {
+			best, bestScore = i, sc
+		}
+	}
+	if best < 0 || bestScore < len(first)/2 {
+		return " Read the file and copy the text exactly."
+	}
+	lo, hi := best-3, best+strings.Count(old, "\n")+4
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > len(sl) {
+		hi = len(sl)
+	}
+	var b strings.Builder
+	b.WriteString(" The closest lines in the file are:\n")
+	for i := lo; i < hi; i++ {
+		fmt.Fprintf(&b, "%d: %s\n", i+1, sl[i])
+	}
+	b.WriteString("Copy old from these exactly (without the line numbers).")
+	return b.String()
+}
+
+// common: length of the longest common prefix or suffix of two strings, a cheap similarity
+func common(a, b string) int {
+	p := 0
+	for p < len(a) && p < len(b) && a[p] == b[p] {
+		p++
+	}
+	q := 0
+	for q < len(a) && q < len(b) && a[len(a)-1-q] == b[len(b)-1-q] {
+		q++
+	}
+	if q > p {
+		return q
+	}
+	return p
 }
