@@ -59,8 +59,11 @@ func (a *Agent) historyTokens() int {
 func (a *Agent) usedTokens(ctx context.Context) int {
 	if a.Srv != nil && a.Srv.Kind == "quarry" && a.sentLen > 0 && a.sentLen <= len(a.msgs) {
 		if st, err := a.Srv.Stats(ctx); err == nil && st.CtxUsed > 0 {
-			n := 0
-			for _, m := range a.msgs[a.sentLen:] {
+			n, from := 0, a.sentLen
+			if from < len(a.msgs) && a.msgs[from].Role == "assistant" {
+				from++ // the reply to that request: ctx_used already counts it
+			}
+			for _, m := range a.msgs[from:] {
 				n += msgChars(m)
 			}
 			return st.CtxUsed + n/charsPerTok
@@ -148,11 +151,43 @@ func (a *Agent) Compact(ctx context.Context) (int, error) {
 	for cut > 1 && a.msgs[cut].Role == "tool" {
 		cut--
 	}
-	old, tail := a.msgs[1:cut], append([]llm.Message(nil), a.msgs[cut:]...)
+	old := a.msgs[1:cut]
 	if len(old) == 0 {
 		return 0, errors.New("nothing to compact yet")
 	}
 
+	a.Send(Info{fmt.Sprintf("compacting: the model is summarizing %d earlier messages…", len(old))})
+	// first ask inside the conversation itself: the server already holds that prompt, so only
+	// the request and the summary are new. A separate transcript would be read from zero (with a
+	// 32K context, ~19K tokens: many minutes on a CPU model). When the history no longer fits,
+	// fall back to a clipped transcript.
+	summary := ""
+	inline := append(append([]llm.Message(nil), a.msgs...), llm.Message{Role: "user", Content: inlineSummaryPrompt})
+	if res, err := a.Srv.Chat(ctx, a.Model, inline, a.toolDefs(ctx), false, func(llm.StreamEvent) {}); err == nil &&
+		len(res.ToolCalls) == 0 && !tooLong(nil, res) {
+		summary = strings.TrimSpace(res.Content)
+	} else if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	if summary == "" {
+		var err error
+		if summary, err = a.transcriptSummary(ctx, old); err != nil {
+			return 0, err
+		}
+	}
+	return a.applySummary(summary, cut, len(old)), nil
+}
+
+const inlineSummaryPrompt = `[The conversation has become too long for the model's context. Do not call any tools now.]
+Write the summary that will replace everything above, so the work can continue seamlessly without it. Include:
+1. The user's task and every instruction or preference they gave, as precisely as possible (quote the important parts).
+2. What has been done so far: files created or changed (with paths), and exactly how far the work got.
+3. Conventions and decisions to keep following (naming, file layout, style, terminology choices).
+4. What remains to be done, and the very next step.
+Plain text, at most 500 words. Reply with only the summary.`
+
+// transcriptSummary: the summary from a clipped plain-text transcript, in a fresh request
+func (a *Agent) transcriptSummary(ctx context.Context, old []llm.Message) (string, error) {
 	// the transcript has to fit, with room for the answer: keep its start (the request) and its end
 	ctxTok := a.contextTokens(ctx)
 	budget := int(float64(ctxTok)*0.6) * charsPerTok
@@ -161,18 +196,23 @@ func (a *Agent) Compact(ctx context.Context) (int, error) {
 		head := budget / 5
 		t = t[:head] + "\n[... middle of the session left out ...]\n\n" + t[len(t)-(budget-head):]
 	}
-	a.Send(Info{fmt.Sprintf("compacting: the model is summarizing %d earlier messages…", len(old))})
 	res, err := a.Srv.Chat(ctx, a.Model, []llm.Message{
 		{Role: "system", Content: "You write precise handover summaries of agent sessions."},
 		{Role: "user", Content: summaryPrompt + t},
 	}, nil, false, func(llm.StreamEvent) {})
 	if err != nil {
-		return 0, fmt.Errorf("summarizing failed: %w", err)
+		return "", fmt.Errorf("summarizing failed: %w", err)
 	}
 	summary := strings.TrimSpace(res.Content)
 	if summary == "" || tooLong(nil, res) {
-		return 0, errors.New("summarizing failed: empty reply")
+		return "", errors.New("summarizing failed: empty reply")
 	}
+	return summary, nil
+}
+
+// applySummary replaces the messages before cut with the summary and starts a new session file
+func (a *Agent) applySummary(summary string, cut, folded int) int {
+	tail := append([]llm.Message(nil), a.msgs[cut:]...)
 
 	// big tool output in the tail (a whole chapter read back) is cut down as well
 	for i := range tail {
@@ -194,5 +234,5 @@ func (a *Agent) Compact(ctx context.Context) (int, error) {
 	a.sessionPath = newSessionPath()
 	a.Save()
 	a.logf("compact", summary)
-	return len(old), nil
+	return folded
 }

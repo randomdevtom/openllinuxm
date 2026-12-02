@@ -22,6 +22,9 @@ const maxOut = 12000 // characters of tool output sent back to the model
 // view_image (for models that can see images).
 func Defs(vision bool) []any {
 	fn := func(name, desc string, props map[string]any, req ...string) any {
+		if req == nil {
+			req = []string{} // "required": null trips strict schema checkers
+		}
 		return map[string]any{"type": "function", "function": map[string]any{
 			"name": name, "description": desc,
 			"parameters": map[string]any{"type": "object", "properties": props, "required": req},

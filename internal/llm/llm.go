@@ -272,7 +272,7 @@ func (s *Server) Chat(ctx context.Context, model string, msgs []Message, tools [
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		msg := strings.TrimSpace(string(b))
-		if len(tools) > 0 && resp.StatusCode == 400 && strings.Contains(strings.ToLower(msg), "tool") {
+		if len(tools) > 0 && resp.StatusCode == 400 && toolsRefused(msg) {
 			return nil, ErrToolsUnsupported
 		}
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
@@ -397,4 +397,19 @@ func (s *Server) Prefill(ctx context.Context, model string, msgs []Message, tool
 	}
 	io.Copy(io.Discard, resp.Body)
 	return resp.Body.Close()
+}
+
+// toolsRefused: a 400 that says the server can't do tool calling at all (not any error that
+// happens to mention a tool, such as a bad tool_call_id)
+func toolsRefused(msg string) bool {
+	m := strings.ToLower(msg)
+	if !strings.Contains(m, "tool") {
+		return false
+	}
+	for _, k := range []string{"not support", "unsupported", "does not support", "doesn't support", "not supported", "unknown field", "unrecognized", "not allowed"} {
+		if strings.Contains(m, k) {
+			return true
+		}
+	}
+	return false
 }

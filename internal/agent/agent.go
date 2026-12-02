@@ -255,7 +255,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 	a.msgs = append(a.msgs, llm.Message{Role: "user", Content: user, Images: a.attachImages(ctx, user)})
 	a.logf("user", user)
 	defer a.Save()
-	nudges, pushed, compacts := 0, false, 0
+	nudges, pushed, compacts, ranTools := 0, false, 0, false
 	seen := map[string]*seenCall{} // calls made since the last change to files: loop detection
 	for {
 		// close to the context limit: fold the older part into a summary first
@@ -329,7 +329,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 			a.msgs = append(a.msgs, llm.Message{Role: "assistant", Content: content, Reasoning: res.Reasoning})
 			// small models slip into chatbot mode: commands for the user to run, or "shall I?";
 			// push back once per message
-			if !goal && !pushed {
+			if !goal && !pushed && !ranTools {
 				if nudge := chatbotNudge(content); nudge != "" {
 					pushed = true
 					a.Send(Info{"it suggested instead of doing: telling it to do it"})
@@ -345,13 +345,13 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 			a.Send(TurnDone{})
 			return
 		}
-		nudges = 0
+		nudges, ranTools = 0, true
 		if a.textTools {
 			a.msgs = append(a.msgs, llm.Message{Role: "assistant", Content: content})
 		} else {
 			a.msgs = append(a.msgs, llm.Message{Role: "assistant", Content: content, Reasoning: res.Reasoning, ToolCalls: calls})
 		}
-		for _, c := range calls {
+		for ci, c := range calls {
 			var args map[string]any
 			out, ok := "", false
 			if err := json.Unmarshal([]byte(c.Function.Arguments), &args); err != nil && strings.TrimSpace(c.Function.Arguments) != "" {
@@ -386,6 +386,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 							a.Yolo = true
 						}
 					case <-ctx.Done():
+						a.answerSkipped(calls[ci:])
 						a.Send(TurnDone{Cancelled: true})
 						return
 					}
@@ -430,12 +431,25 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 			default:
 				a.msgs = append(a.msgs, llm.Message{Role: "tool", Content: out, ToolCallID: c.ID, Images: imgs})
 			}
-			a.Save()
 			if ctx.Err() != nil {
+				a.answerSkipped(calls[ci+1:])
+				a.Save()
 				a.Send(TurnDone{Cancelled: true})
 				return
 			}
+			a.Save()
 		}
+	}
+}
+
+// answerSkipped gives the calls that never ran (the user stopped the turn) a result, so that the
+// history has no tool call without its answer: strict templates and servers refuse that
+func (a *Agent) answerSkipped(calls []llm.ToolCall) {
+	if a.textTools {
+		return
+	}
+	for _, c := range calls {
+		a.msgs = append(a.msgs, llm.Message{Role: "tool", Content: "cancelled: the user stopped this before it ran", ToolCallID: c.ID})
 	}
 }
 
