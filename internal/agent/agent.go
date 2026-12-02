@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/randomdevtom/openllinuxm/internal/llm"
@@ -81,6 +82,96 @@ type Agent struct {
 	sentLen     int // messages in the last request (Quarry\'s token count covers those)
 	nCtx        int // context size last reported by nCtxSrv
 	nCtxSrv     *llm.Server
+	// vision: whether images go to the model, for the server + model in visKey
+	visMu      sync.Mutex
+	vis        bool
+	visKey     string
+	visRefused map[string]bool // servers that failed a request with images (not Quarry)
+}
+
+// visionOn: whether the model can take images. Quarry says whether it has a vision model
+// (mmproj) loaded; other servers are assumed to, until one fails a request that has images.
+// refresh asks Quarry again (at the start of a turn; type-ahead uses the last answer, so the
+// tool list, and with it the server's prompt cache, stays the same).
+func (a *Agent) visionOn(ctx context.Context, refresh bool) bool {
+	if a.Srv == nil {
+		return false
+	}
+	a.visMu.Lock()
+	defer a.visMu.Unlock()
+	key := a.Srv.URL + "\x00" + a.Model
+	if key == a.visKey && !refresh {
+		return a.vis
+	}
+	v := !a.visRefused[key]
+	if a.Srv.Kind == "quarry" {
+		if st, err := a.Srv.Stats(ctx); err == nil {
+			v = st.Vision
+		} else if key == a.visKey {
+			v = a.vis // busy: keep the last answer
+		}
+	}
+	a.vis, a.visKey = v, key
+	return v
+}
+
+// toolDefs: the tool schemas for the next request (nil with text tool blocks)
+func (a *Agent) toolDefs(ctx context.Context) []any {
+	if a.textTools {
+		return nil
+	}
+	return tools.Defs(a.visionOn(ctx, false))
+}
+
+// attachImages loads the image files named in the user's message, when the model can see them
+func (a *Agent) attachImages(ctx context.Context, text string) []string {
+	vision := a.visionOn(ctx, true)
+	paths := tools.FindImages(text, a.Dir)
+	if len(paths) == 0 {
+		return nil
+	}
+	if !vision {
+		hint := ""
+		if a.Srv.Kind == "quarry" {
+			hint = " (Quarry: put the model's mmproj*.gguf next to it, or start it with --mmproj, then restart it)"
+		}
+		a.Send(Info{"this model has no vision: images in the message are not sent" + hint})
+		return nil
+	}
+	var imgs []string
+	for _, p := range paths {
+		u, err := tools.LoadImage(p)
+		if err != nil {
+			a.Send(Info{"image not attached: " + err.Error()})
+			continue
+		}
+		imgs = append(imgs, u)
+		a.Send(Info{"image attached: " + Tildify(p)})
+	}
+	return imgs
+}
+
+// dropImages: the server failed a request with images (the model cannot see): replace them by a
+// note and remember not to send any again. Reports whether there were any.
+func (a *Agent) dropImages() bool {
+	had := false
+	for i := range a.msgs {
+		if len(a.msgs[i].Images) > 0 {
+			had = true
+			a.msgs[i].Content = strings.TrimSpace(a.msgs[i].Content + "\n[image not shown: this model cannot see images]")
+			a.msgs[i].Images = nil
+		}
+	}
+	if had && a.Srv != nil {
+		a.visMu.Lock()
+		if a.visRefused == nil {
+			a.visRefused = map[string]bool{}
+		}
+		key := a.Srv.URL + "\x00" + a.Model
+		a.visRefused[key], a.vis, a.visKey = true, false, key
+		a.visMu.Unlock()
+	}
+	return had
 }
 
 func New(dir string) *Agent {
@@ -161,7 +252,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 	if len(a.msgs) == 1 {
 		user = "[working directory: " + a.Dir + "]\n" + user
 	}
-	a.msgs = append(a.msgs, llm.Message{Role: "user", Content: user})
+	a.msgs = append(a.msgs, llm.Message{Role: "user", Content: user, Images: a.attachImages(ctx, user)})
 	a.logf("user", user)
 	defer a.Save()
 	nudges, pushed, compacts := 0, false, 0
@@ -178,10 +269,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 		}
 		a.Send(AssistantStart{})
 		t0 := time.Now()
-		var defs []any
-		if !a.textTools {
-			defs = tools.Defs()
-		}
+		defs := a.toolDefs(ctx)
 		a.sentLen = len(a.msgs)
 		res, err := a.Srv.Chat(ctx, a.Model, a.msgs, defs, a.Think, func(e llm.StreamEvent) {
 			a.Send(Delta{e.Text, e.Reasoning, e.Tool})
@@ -195,6 +283,10 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 		if ctx.Err() != nil {
 			a.Send(TurnDone{Cancelled: true})
 			return
+		}
+		if err != nil && a.Srv.Kind != "quarry" && !tooLong(err, nil) && a.dropImages() {
+			a.Send(Info{"the server refused the image (" + clipText(err.Error(), 200) + "): sending without images"})
+			continue
 		}
 		if tooLong(err, res) && compacts < 3 {
 			compacts++
@@ -320,10 +412,23 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 				}
 			}
 			a.logf("tool", c.Function.Name+" "+c.Function.Arguments+" -> "+out)
-			if a.textTools {
-				a.msgs = append(a.msgs, llm.Message{Role: "user", Content: "[tool_result] " + out})
-			} else {
-				a.msgs = append(a.msgs, llm.Message{Role: "tool", Content: out, ToolCallID: c.ID})
+			var imgs []string
+			if ok && c.Function.Name == "view_image" {
+				if !a.visionOn(ctx, false) {
+					out, ok = "error: this model cannot see images", false
+				} else if u, err := tools.ImageArg(a.Dir, args); err == nil {
+					imgs = []string{u}
+				}
+			}
+			switch {
+			case a.textTools:
+				a.msgs = append(a.msgs, llm.Message{Role: "user", Content: "[tool_result] " + out, Images: imgs})
+			case len(imgs) > 0 && a.Srv.Kind != "quarry":
+				// most servers take images only in user messages: the picture follows the result
+				a.msgs = append(a.msgs, llm.Message{Role: "tool", Content: out, ToolCallID: c.ID},
+					llm.Message{Role: "user", Content: "[the image from view_image]", Images: imgs})
+			default:
+				a.msgs = append(a.msgs, llm.Message{Role: "tool", Content: out, ToolCallID: c.ID, Images: imgs})
 			}
 			a.Save()
 			if ctx.Err() != nil {

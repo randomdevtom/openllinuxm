@@ -35,7 +35,12 @@ var candidates = []struct{ name, url string }{
 	{"KoboldCpp", "http://127.0.0.1:5001"},
 }
 
-var probeClient = &http.Client{Timeout: 1500 * time.Millisecond}
+// a fresh connection per request: local servers such as Quarry close the connection after each
+// reply, and reusing a pooled one then fails a POST with "server closed idle connection"
+// (Go retries only idempotent requests)
+var oneShot = &http.Transport{Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true}
+
+var probeClient = &http.Client{Timeout: 1500 * time.Millisecond, Transport: oneShot}
 
 func getJSON(ctx context.Context, c *http.Client, url string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -130,6 +135,7 @@ type QuarryStats struct {
 	NCtx     int     `json:"n_ctx"`
 	CtxUsed  int     `json:"ctx_used"`
 	CacheHit float64 `json:"cache_hit"`
+	Vision   bool    `json:"vision"` // a vision model (mmproj) is loaded: images can be sent
 	Last     struct {
 		PromptTokens int     `json:"prompt_tokens"`
 		PromptS      float64 `json:"prompt_s"`
@@ -179,6 +185,35 @@ type Message struct {
 	Reasoning  string     `json:"reasoning_content,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	// images as data URLs (saved with the session; sent as "image_url" content parts)
+	Images []string `json:"images,omitempty"`
+}
+
+// wireMessage: a message with images, as the OpenAI API takes it (content is a list of parts)
+type wireMessage struct {
+	Message
+	Content []map[string]any `json:"content"`
+	Images  []string         `json:"images,omitempty"` // hides Message.Images (always empty here)
+}
+
+// wire turns messages with images into the content-parts form; the others go as they are
+func wire(msgs []Message) []any {
+	out := make([]any, len(msgs))
+	for i, m := range msgs {
+		if len(m.Images) == 0 {
+			out[i] = m
+			continue
+		}
+		var parts []map[string]any
+		for _, u := range m.Images {
+			parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": u}})
+		}
+		if m.Content != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+		}
+		out[i] = wireMessage{Message: m, Content: parts}
+	}
+	return out
 }
 
 // StreamEvent is one piece of a streamed reply.
@@ -199,13 +234,13 @@ type ChatResult struct {
 // ErrToolsUnsupported: the server refused the request because of the tools field.
 var ErrToolsUnsupported = errors.New("server does not support tool calling")
 
-var chatClient = &http.Client{} // no timeout: local models can take many minutes on a long prompt
+var chatClient = &http.Client{Transport: oneShot} // no timeout: local models can take many minutes on a long prompt
 
 // Chat streams one completion. on is called for every text or reasoning piece.
 func (s *Server) Chat(ctx context.Context, model string, msgs []Message, tools []any, think bool, on func(StreamEvent)) (*ChatResult, error) {
 	body := map[string]any{
 		"model":    model,
-		"messages": msgs,
+		"messages": wire(msgs),
 		"stream":   true,
 		// servers default to short replies (Quarry: 1024 tokens), which cuts big file writes in half
 		"max_tokens": 16384,
@@ -343,7 +378,7 @@ func (s *Server) Chat(ctx context.Context, model string, msgs []Message, tools [
 // without generating. Other servers ignore it. Cancelling ctx stops the server within a second.
 func (s *Server) Prefill(ctx context.Context, model string, msgs []Message, tools []any, think bool) error {
 	body := map[string]any{
-		"model": model, "messages": msgs, "stream": false, "max_tokens": 1, "quarry_prefill": true,
+		"model": model, "messages": wire(msgs), "stream": false, "max_tokens": 1, "quarry_prefill": true,
 		"chat_template_kwargs": map[string]any{"enable_thinking": think}, "enable_thinking": think,
 	}
 	if len(tools) > 0 {

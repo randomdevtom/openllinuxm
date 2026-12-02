@@ -39,6 +39,10 @@ A terminal coding assistant for **local** models. One static binary, no Python, 
   it), a `/` command menu, input history, multi-line input, mouse scrolling.
 - Sends the model's thinking back with each reply, so servers that cache the prompt
   (Quarry, llama.cpp) don't read the conversation again on every step.
+- **Images** for models that can see (Quarry with an `mmproj*.gguf`, Ollama/llama.cpp vision
+  models): name an image file in your message or drop it into the terminal, or Ctrl+V a
+  screenshot from the clipboard. The model can also look at image files itself (`view_image`).
+  WebP, TIFF, HEIC and big images are converted with ImageMagick or ffmpeg when installed.
 - `/goal <task>`: keeps working with the tools until the task is done.
 - Shell commands ask first (1 yes / 2 yes, don't ask again / 3 no). Shift+Tab turns
   yolo mode on. Deletes and risky commands always ask.

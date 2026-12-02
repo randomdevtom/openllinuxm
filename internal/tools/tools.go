@@ -18,8 +18,9 @@ import (
 
 const maxOut = 12000 // characters of tool output sent back to the model
 
-// Defs: the tool schemas, kept short: every word here is in every prompt
-func Defs() []any {
+// Defs: the tool schemas, kept short: every word here is in every prompt. vision adds
+// view_image (for models that can see images).
+func Defs(vision bool) []any {
 	fn := func(name, desc string, props map[string]any, req ...string) any {
 		return map[string]any{"type": "function", "function": map[string]any{
 			"name": name, "description": desc,
@@ -27,7 +28,7 @@ func Defs() []any {
 		}}
 	}
 	desc := func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
-	return []any{
+	defs := []any{
 		fn("read_file", "Read a text file.", map[string]any{"path": desc("file path")}, "path"),
 		fn("write_file", "Create or overwrite a file.", map[string]any{"path": desc("file path"), "content": desc("full content")}, "path", "content"),
 		fn("append_file", "Append text to a file. Write big files in parts: write_file the first part, append_file the rest.",
@@ -42,11 +43,15 @@ func Defs() []any {
 		fn("run", "Run a shell command; returns exit code and output.",
 			map[string]any{"command": desc("bash command"), "timeout": map[string]any{"type": "integer", "description": "seconds, default 120"}}, "command"),
 	}
+	if vision {
+		defs = append(defs, fn("view_image", "Look at an image file (screenshot, photo, diagram).", map[string]any{"path": desc("image path")}, "path"))
+	}
+	return defs
 }
 
 // fallback for servers without tool calling: the same tools as a fenced JSON block
 const TextPrompt = "\nTo use a tool, reply with ONLY:\n```tool\n{\"tool\":\"NAME\",...args}\n```\n" +
-	"Tools: read_file{path} write_file{path,content} append_file{path,content} edit_file{path,old,new} list_files{path} delete_file{path} web_search{query} web_fetch{url} run{command,timeout}. " +
+	"Tools: read_file{path} write_file{path,content} append_file{path,content} edit_file{path,old,new} list_files{path} delete_file{path} web_search{query} web_fetch{url} run{command,timeout} view_image{path}. " +
 	"One tool per reply; the result comes back as [tool_result]."
 
 var textRe = regexp.MustCompile("(?s)```tool\\s*\\n(.*?)\\n```")
@@ -271,6 +276,11 @@ func Run(ctx context.Context, dir, name string, args map[string]any) (string, bo
 			return fail(err)
 		}
 		return clip(out), true
+	case "view_image": // the agent attaches the image itself; this only checks the file
+		if _, err := ImageArg(dir, args); err != nil {
+			return fail(err)
+		}
+		return "image: " + Str(args["path"]), true
 	}
 	return fmt.Sprintf("error: unknown tool %q", name), false
 }

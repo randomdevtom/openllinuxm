@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/randomdevtom/openllinuxm/internal/llm"
-	"github.com/randomdevtom/openllinuxm/internal/tools"
 )
 
 // Sessions: every conversation is saved after each step to
@@ -197,9 +196,5 @@ func (a *Agent) Prefill(ctx context.Context, typed string) {
 		user = "[working directory: " + a.Dir + "]\n" + user
 	}
 	msgs := append(append([]llm.Message(nil), a.msgs...), llm.Message{Role: "user", Content: user})
-	var defs []any
-	if !a.textTools {
-		defs = tools.Defs()
-	}
-	_ = a.Srv.Prefill(ctx, a.Model, msgs, defs, a.Think)
+	_ = a.Srv.Prefill(ctx, a.Model, msgs, a.toolDefs(ctx), a.Think)
 }

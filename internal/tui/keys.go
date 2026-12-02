@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/randomdevtom/openllinuxm/internal/agent"
 	"github.com/randomdevtom/openllinuxm/internal/llm"
+	"github.com/randomdevtom/openllinuxm/internal/tools"
 )
 
 // slash commands, for the menu and /help
@@ -228,6 +230,21 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "shift+tab":
 		m.agent.Yolo = !m.agent.Yolo
 		return m, nil
+	case "ctrl+v":
+		// an image in the clipboard: save it and put its path in the message (it is attached on send);
+		// text falls through to the input's own paste
+		if p, err := tools.PasteImage(filepath.Join(filepath.Dir(agent.SessionsDir()), "pastes")); err != nil {
+			m.fail("pasting the image failed: " + err.Error())
+			return m, nil
+		} else if p != "" {
+			v := m.ta.Value()
+			if v != "" && !strings.HasSuffix(v, " ") && !strings.HasSuffix(v, "\n") {
+				m.ta.InsertString(" ")
+			}
+			m.ta.InsertString(agent.Tildify(p) + " ")
+			m.layout()
+			return m, nil
+		}
 	case "ctrl+o":
 		m.expand = !m.expand
 		m.refresh(false)
@@ -321,7 +338,7 @@ func (m *model) submit(text string) tea.Cmd {
 			for _, c := range slashCmds {
 				fmt.Fprintf(&b, "%-8s %s\n", c.name, c.desc)
 			}
-			b.WriteString("\nenter send · alt+enter newline · esc interrupt · shift+tab auto-accept · ctrl+t thinking · ctrl+o expand · pgup/pgdn scroll")
+			b.WriteString("\nenter send · alt+enter newline · esc interrupt · shift+tab auto-accept · ctrl+t thinking · ctrl+o expand · pgup/pgdn scroll\nimages: name an image file in the message (or drop it in the terminal), or ctrl+v an image from the clipboard")
 			m.info(b.String())
 			return nil
 		case "/model", "/models", "/server":
@@ -347,7 +364,7 @@ func (m *model) submit(text string) tea.Cmd {
 			m.info(fmt.Sprintf("run commands without asking: %v (deletes and risky commands always ask)", m.agent.Yolo))
 			return nil
 		case "/tools":
-			m.info("read_file · write_file · append_file · edit_file · list_files · delete_file (asks) · web_search · web_fetch · run (asks unless yolo)")
+			m.info("read_file · write_file · append_file · edit_file · list_files · delete_file (asks) · web_search · web_fetch · run (asks unless yolo) · view_image (models with vision)")
 			return nil
 		case "/cd":
 			if arg != "" {

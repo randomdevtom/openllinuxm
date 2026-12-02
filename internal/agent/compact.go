@@ -37,7 +37,7 @@ func (a *Agent) contextTokens(ctx context.Context) int {
 }
 
 func msgChars(m llm.Message) int {
-	n := len(m.Content) + len(m.Reasoning)
+	n := len(m.Content) + len(m.Reasoning) + 800*len(m.Images) // an image: ~256 tokens
 	for _, c := range m.ToolCalls {
 		n += len(c.Function.Arguments) + len(c.Function.Name)
 	}
@@ -100,7 +100,11 @@ func transcript(msgs []llm.Message) string {
 		case m.Role == "tool" || strings.HasPrefix(m.Content, "[tool_result]"):
 			fmt.Fprintf(&b, "TOOL RESULT: %s\n\n", clipText(strings.TrimPrefix(m.Content, "[tool_result] "), 500))
 		case m.Role == "user":
-			fmt.Fprintf(&b, "USER: %s\n\n", clipText(m.Content, 3000))
+			img := ""
+			if len(m.Images) > 0 {
+				img = fmt.Sprintf(" [%d image(s) attached]", len(m.Images))
+			}
+			fmt.Fprintf(&b, "USER: %s%s\n\n", clipText(m.Content, 3000), img)
 		case m.Role == "assistant":
 			if strings.TrimSpace(m.Content) != "" {
 				fmt.Fprintf(&b, "ASSISTANT: %s\n\n", clipText(m.Content, 1500))
