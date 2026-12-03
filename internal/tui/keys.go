@@ -23,6 +23,7 @@ var slashCmds = []slashCmd{
 	{"/clear", "start a new chat"},
 	{"/goal", "work on a task until it is done"},
 	{"/compact", "summarize the session to free context, then continue the work"},
+	{"/copy", "copy the last reply (/copy code: its last code block)"},
 	{"/think", "turn reasoning on or off"},
 	{"/yolo", "run commands without asking"},
 	{"/cd", "change the working directory"},
@@ -230,6 +231,14 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "shift+tab":
 		m.agent.Yolo = !m.agent.Yolo
 		return m, nil
+	case "ctrl+s":
+		// select mode: the terminal gets the mouse back, so a drag selects text (copy with the
+		// terminal's own key, ctrl+shift+c); ctrl+s again gives the mouse wheel back to the chat
+		m.selecting = !m.selecting
+		if m.selecting {
+			return m, tea.DisableMouse
+		}
+		return m, tea.EnableMouseCellMotion
 	case "ctrl+v":
 		// an image in the clipboard: save it and put its path in the message (it is attached on send);
 		// text falls through to the input's own paste
@@ -348,6 +357,27 @@ func (m *model) submit(text string) tea.Cmd {
 				defer cancel()
 				return serversMsg(llm.Discover(ctx, []string{m.cfg.URL}))
 			}
+		case "/copy":
+			b := m.last(kAssistant)
+			if b == nil || strings.TrimSpace(b.text) == "" {
+				m.info("nothing to copy yet")
+				return nil
+			}
+			t := b.text
+			if arg == "code" {
+				c := lastCodeBlock(t)
+				if c == "" {
+					m.info("the last reply has no code block")
+					return nil
+				}
+				t = c
+			}
+			if err := copyText(t); err != nil {
+				m.fail("copy failed: " + err.Error())
+				return nil
+			}
+			m.info(fmt.Sprintf("copied %d characters", len(t)))
+			return nil
 		case "/clear", "/new":
 			m.blocks = nil
 			m.agent.Reset()

@@ -142,6 +142,14 @@ type QuarryStats struct {
 		GenTokens    int     `json:"gen_tokens"`
 		GenS         float64 `json:"gen_s"`
 	} `json:"last"`
+	// a prompt being read right now (newer Quarry builds): tokens done of total, speed, time left
+	Prompt *struct {
+		Done     int     `json:"done"`
+		Total    int     `json:"total"`
+		ElapsedS float64 `json:"elapsed_s"`
+		EtaS     float64 `json:"eta_s"`
+		TokS     float64 `json:"tok_s"`
+	} `json:"prompt"`
 }
 
 func (s *Server) Stats(ctx context.Context) (*QuarryStats, error) {

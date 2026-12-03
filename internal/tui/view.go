@@ -60,14 +60,29 @@ func (m *model) activity() string {
 	case m.draft != "":
 		parts = append(parts, draftLabel(m.draft))
 	case m.firstTok.IsZero():
-		parts = append(parts, "reading prompt")
+		if st := m.stats; st != nil && st.Prompt != nil && st.Prompt.Total > 0 {
+			p := fmt.Sprintf("reading prompt %s/%s", kfmt(st.Prompt.Done), kfmt(st.Prompt.Total))
+			if st.Prompt.TokS > 0 {
+				p += fmt.Sprintf(" · %.0f tok/s", st.Prompt.TokS)
+			}
+			if st.Prompt.EtaS > 0 {
+				p += " · ~" + (time.Duration(st.Prompt.EtaS) * time.Second).String() + " left"
+			}
+			parts = append(parts, p)
+		} else {
+			parts = append(parts, "reading prompt")
+		}
 	default:
 		if b := m.last(kAssistant); b != nil && b.text == "" && b.reasoning != "" && !b.done {
 			parts = append(parts, "thinking")
 		}
 	}
 	if m.turnTokens > 0 {
-		parts = append(parts, "↓ "+kfmt(m.turnTokens)+" tokens")
+		t := "↓ " + kfmt(m.turnTokens) + " tokens"
+		if d := time.Since(m.firstTok).Seconds(); !m.firstTok.IsZero() && d > 1 && m.turnTokens > 4 {
+			t += fmt.Sprintf(" · %.1f tok/s", float64(m.turnTokens)/d) // live
+		}
+		parts = append(parts, t)
 	}
 	parts = append(parts, "esc to interrupt")
 	return " " + star + " " + shimmer(m.verb+"…", now) + sFaint.Render(" ("+strings.Join(parts, " · ")+")")
@@ -158,7 +173,8 @@ func (m *model) slashMenu() string {
 func (m *model) shortcuts() string {
 	col := func(k, d string) string { return sText.Render(fmt.Sprintf("%-12s", k)) + sDim.Render(d) }
 	left := []string{col("/", "commands"), col("enter", "send"), col("alt+enter", "newline"), col("↑ ↓", "history")}
-	right := []string{col("esc", "interrupt · clear input"), col("shift+tab", "yolo on/off"), col("ctrl+t", "show thinking"), col("ctrl+o", "expand tool output")}
+	left = append(left, col("/copy", "copy last reply"))
+	right := []string{col("esc", "interrupt · clear input"), col("shift+tab", "yolo on/off"), col("ctrl+t", "show thinking"), col("ctrl+o", "expand tool output"), col("ctrl+s", "select text with the mouse")}
 	var rows []string
 	for i := range left {
 		rows = append(rows, "  "+left[i]+"    "+right[i])
@@ -171,6 +187,8 @@ func (m *model) footer() string {
 	switch {
 	case m.quitArmed:
 		left = sDim.Render("  Press Ctrl-C again to exit")
+	case m.selecting:
+		left = sWarnText.Render("  ✂ select mode: drag to select, ctrl+shift+c copies") + sFaint.Render(" (ctrl+s: back to scrolling)")
 	case m.agent.Yolo:
 		left = sWarnText.Render("  ⚡ yolo: commands run without asking") + sFaint.Render(" (shift+tab)")
 	default:
@@ -190,8 +208,11 @@ func (m *model) footer() string {
 		if st.CacheHit > 0 {
 			parts = append(parts, sDim.Render(fmt.Sprintf("cache %.0f%%", st.CacheHit*100)))
 		}
-		if st.Last.GenS > 0 && st.Last.GenTokens > 1 {
-			parts = append(parts, sDim.Render(fmt.Sprintf("%.1f tok/s", float64(st.Last.GenTokens)/st.Last.GenS)))
+		if m.genRate > 0 {
+			parts = append(parts, sDim.Render(fmt.Sprintf("%.1f tok/s", m.genRate)))
+		}
+		if m.promptRate > 0 {
+			parts = append(parts, sFaint.Render(fmt.Sprintf("prompt %.0f tok/s", m.promptRate)))
 		}
 	} else if m.lastRate > 0 {
 		parts = append(parts, sDim.Render(fmt.Sprintf("~%.1f tok/s", m.lastRate)))

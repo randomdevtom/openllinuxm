@@ -50,6 +50,8 @@ type model struct {
 	firstTok    time.Time
 	chunks      int
 	lastRate    float64
+	genRate     float64 // last real generation speed from Quarry (kept when a request generated nothing)
+	promptRate  float64 // last prompt reading speed from Quarry
 	showThink   bool
 	confirm     *agent.Confirm
 	stats       *llm.QuarryStats
@@ -70,6 +72,7 @@ type model struct {
 	prefillCancel context.CancelFunc // stops the type-ahead request in flight
 	expand        bool               // ctrl+o: show tool output in full
 	showKeys      bool               // "?" shortcuts panel
+	selecting     bool               // ctrl+s: mouse released to the terminal, so text can be selected
 	confirmSel    int                // highlighted choice in the permission prompt
 	slashSel      int                // highlighted command in the slash menu
 }
@@ -268,8 +271,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.afterDiscover()
 
 	case statsMsg:
-		if msg.st != nil {
-			m.stats = msg.st
+		if st := msg.st; st != nil {
+			m.stats = st
+			// a request that generated nothing (a tool call cut short, a type-ahead prefill) has no
+			// speed: keep the last real one instead of hiding it
+			if st.Last.GenTokens > 1 && st.Last.GenS > 0 {
+				m.genRate = float64(st.Last.GenTokens) / st.Last.GenS
+			}
+			if st.Last.PromptTokens >= 32 && st.Last.PromptS > 0.5 {
+				m.promptRate = float64(st.Last.PromptTokens) / st.Last.PromptS
+			}
 		}
 		return m, nil
 
