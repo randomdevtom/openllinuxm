@@ -180,7 +180,11 @@ func New(dir string) *Agent {
 	if st, err := os.UserHomeDir(); err == nil {
 		p := filepath.Join(st, ".local", "state", "openllinuxm")
 		if os.MkdirAll(p, 0o755) == nil {
-			a.log, _ = os.OpenFile(filepath.Join(p, "log.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			lp := filepath.Join(p, "log.txt")
+			if st, err := os.Stat(lp); err == nil && st.Size() > 20<<20 { // keep it bounded: one old copy
+				os.Rename(lp, lp+".1")
+			}
+			a.log, _ = os.OpenFile(lp, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		}
 	}
 	return a

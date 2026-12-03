@@ -103,6 +103,9 @@ func webFetch(ctx context.Context, u string) (string, error) {
 		return "", err
 	}
 	if !strings.Contains(ctype, "html") && !strings.Contains(strings.ToLower(body[:min(len(body), 512)]), "<html") {
+		if strings.IndexByte(body[:min(len(body), 8192)], 0) >= 0 {
+			return "", fmt.Errorf("binary content (%s, %d bytes), not shown", ctype, len(body))
+		}
 		return body, nil
 	}
 	t := comments.ReplaceAllString(body, "")
