@@ -19,6 +19,9 @@ type slashCmd struct{ name, desc string }
 
 var slashCmds = []slashCmd{
 	{"/help", "show commands and keys"},
+	{"/menu", "main menu: new chat, resume, settings"},
+	{"/settings", "effort, thinking, model, prompt cache"},
+	{"/effort", "harness effort: low, medium, high, xhigh"},
 	{"/model", "switch model or server"},
 	{"/clear", "start a new chat"},
 	{"/goal", "work on a task until it is done"},
@@ -83,6 +86,12 @@ func (m *model) choose(it pickItem) tea.Cmd {
 	m.cfg.URL, m.cfg.Model = it.srv.URL, it.model
 	m.cfg.Save()
 	m.mode = modeChat
+	if m.pickBack != modeChat && m.pickBack != 0 {
+		m.mode, m.pickBack = m.pickBack, 0
+	} else if m.menuPending {
+		m.menuPending = false
+		m.openMenu()
+	}
 	for _, b := range m.blocks {
 		b.dirty = true
 	}
@@ -114,6 +123,10 @@ func (m *model) filtered() []pickItem {
 
 func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	s := k.String()
+	switch m.mode {
+	case modeMenu, modeSettings, modeResume, modeCaches:
+		return m.menuKey(s)
+	}
 	if m.mode == modePick {
 		items := m.filtered()
 		switch s {
@@ -122,6 +135,9 @@ func (m *model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			if m.agent.Srv != nil {
 				m.mode = modeChat
+				if m.pickBack != modeChat && m.pickBack != 0 {
+					m.mode, m.pickBack = m.pickBack, 0
+				}
 				m.layout()
 			}
 		case "up", "ctrl+p":
@@ -377,6 +393,39 @@ func (m *model) submit(text string) tea.Cmd {
 				return nil
 			}
 			m.info(fmt.Sprintf("copied %d characters", len(t)))
+			return nil
+		case "/menu":
+			if m.busy {
+				m.info("the menu opens when the current reply is done")
+				return nil
+			}
+			m.openMenu()
+			return nil
+		case "/settings":
+			if m.busy {
+				m.info("settings open when the current reply is done")
+				return nil
+			}
+			m.openSettings(modeChat)
+			return nil
+		case "/effort":
+			if arg == "" {
+				m.info(fmt.Sprintf("harness effort: %s · /effort low|medium|high|xhigh", m.effort()))
+				return nil
+			}
+			ok := false
+			for _, e := range agent.Efforts {
+				ok = ok || e == arg
+			}
+			if !ok {
+				m.info("usage: /effort low|medium|high|xhigh")
+				return nil
+			}
+			if m.setEffort(arg) {
+				m.info("harness effort: " + arg)
+			} else {
+				m.info("harness effort: " + arg + " (from the next chat: /clear to start one now)")
+			}
 			return nil
 		case "/clear", "/new":
 			m.blocks = nil

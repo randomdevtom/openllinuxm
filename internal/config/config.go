@@ -13,6 +13,7 @@ type Config struct {
 	Model        string `json:"model,omitempty"`
 	Think        bool   `json:"think"`
 	ShowThinking bool   `json:"show_thinking"`
+	Effort       string `json:"effort,omitempty"` // harness effort: low, medium, high, xhigh
 	path         string
 }
 

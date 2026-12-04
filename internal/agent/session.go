@@ -23,6 +23,7 @@ type sessionFile struct {
 	Dir       string        `json:"dir"`
 	Model     string        `json:"model"`
 	TextTools bool          `json:"text_tools,omitempty"`
+	Effort    string        `json:"effort,omitempty"`
 	Saved     time.Time     `json:"saved"`
 	Messages  []llm.Message `json:"messages"`
 }
@@ -46,7 +47,7 @@ func (a *Agent) Save() error {
 	if len(a.msgs) <= 1 || a.sessionPath == "" {
 		return nil
 	}
-	b, err := json.Marshal(sessionFile{Dir: a.Dir, Model: a.Model, TextTools: a.textTools, Saved: time.Now(), Messages: a.msgs})
+	b, err := json.Marshal(sessionFile{Dir: a.Dir, Model: a.Model, TextTools: a.textTools, Effort: a.Effort, Saved: time.Now(), Messages: a.msgs})
 	if err != nil {
 		return err
 	}
@@ -74,6 +75,70 @@ func LatestSession() (string, error) {
 	return files[0], nil
 }
 
+// SessionInfo describes a saved session for the resume menu.
+type SessionInfo struct {
+	Path  string
+	Saved time.Time
+	Dir   string
+	Title string // the first user message, shortened
+	N     int    // messages, without the system prompt
+}
+
+// ListSessions returns the saved sessions, newest first (at most max).
+func ListSessions(max int) []SessionInfo {
+	files, _ := filepath.Glob(filepath.Join(SessionsDir(), "*.json"))
+	type ft struct {
+		p string
+		t time.Time
+	}
+	var fs []ft
+	for _, f := range files {
+		if st, err := os.Stat(f); err == nil {
+			fs = append(fs, ft{f, st.ModTime()})
+		}
+	}
+	sort.Slice(fs, func(i, j int) bool { return fs[i].t.After(fs[j].t) })
+	var out []SessionInfo
+	for _, f := range fs {
+		if len(out) >= max {
+			break
+		}
+		b, err := os.ReadFile(f.p)
+		if err != nil {
+			continue
+		}
+		var sf sessionFile
+		if json.Unmarshal(b, &sf) != nil {
+			continue
+		}
+		info := SessionInfo{Path: f.p, Saved: f.t, Dir: sf.Dir}
+		for _, m := range sf.Messages {
+			if m.Role == "system" {
+				continue
+			}
+			info.N++
+			if info.Title == "" && m.Role == "user" {
+				t := m.Content
+				if strings.HasPrefix(t, "[working directory: ") {
+					if _, rest, ok := strings.Cut(t, "]\n"); ok {
+						t = rest
+					}
+				}
+				t = strings.Join(strings.Fields(t), " ")
+				if r := []rune(t); len(r) > 70 {
+					t = string(r[:70]) + "…"
+				}
+				info.Title = t
+			}
+		}
+		if info.N == 0 {
+			continue
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
 // Load continues a saved session: its messages, working directory and file.
 func (a *Agent) Load(path string) error {
 	b, err := os.ReadFile(path)
@@ -85,9 +150,12 @@ func (a *Agent) Load(path string) error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	if len(f.Messages) == 0 || f.Messages[0].Role != "system" {
-		f.Messages = append([]llm.Message{{Role: "system", Content: systemPrompt(f.TextTools)}}, f.Messages...)
+		f.Messages = append([]llm.Message{{Role: "system", Content: systemPrompt(f.Effort, f.TextTools)}}, f.Messages...)
 	}
 	a.msgs, a.textTools, a.sessionPath = f.Messages, f.TextTools, path
+	if f.Effort != "" {
+		a.Effort = f.Effort
+	}
 	if st, err := os.Stat(f.Dir); err == nil && st.IsDir() {
 		a.Dir = f.Dir
 	}
@@ -137,7 +205,7 @@ func ImportLog(logPath string, since time.Time) (string, int, error) {
 	if len(entries) == 0 {
 		return "", 0, fmt.Errorf("no log entries since %s", since.Format(time.RFC3339))
 	}
-	msgs := []llm.Message{{Role: "system", Content: systemPrompt(false)}}
+	msgs := []llm.Message{{Role: "system", Content: systemPrompt(EffortMedium, false)}}
 	dir := ""
 	n := 0
 	for _, e := range entries {

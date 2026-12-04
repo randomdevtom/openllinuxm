@@ -160,6 +160,27 @@ func (s *Server) Stats(ctx context.Context) (*QuarryStats, error) {
 	return &st, nil
 }
 
+// PromptCache is one prompt prefix Quarry keeps on disk (GET /v1/prefix).
+type PromptCache struct {
+	Model   string  `json:"model"`
+	Current bool    `json:"current"` // made with the model Quarry is running now
+	Tokens  int     `json:"tokens"`
+	Pinned  bool    `json:"pinned"` // a system prompt: kept for good
+	MB      float64 `json:"mb"`
+	AgeS    float64 `json:"age_s"`
+}
+
+// PromptCaches lists the prompt prefixes Quarry has saved (older Quarry builds: an error).
+func (s *Server) PromptCaches(ctx context.Context) ([]PromptCache, error) {
+	var r struct {
+		Prefixes []PromptCache `json:"prefixes"`
+	}
+	if err := getJSON(ctx, probeClient, s.URL+"/v1/prefix", &r); err != nil {
+		return nil, err
+	}
+	return r.Prefixes, nil
+}
+
 // CancelRemote tells Quarry to stop the running generation (closing the stream also works,
 // but Quarry may still be reading the prompt and only notices at the next token).
 func (s *Server) CancelRemote() {

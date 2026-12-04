@@ -200,6 +200,7 @@ func (m *model) footer() string {
 		if m.agent.Think {
 			parts = append(parts, lipgloss.NewStyle().Foreground(cBrand2).Render("think on"))
 		}
+		parts = append(parts, sDim.Render("effort "+m.effort()))
 	}
 	if st := m.stats; st != nil && m.agent.Srv != nil && m.agent.Srv.Kind == "quarry" {
 		if st.CtxUsed > 0 {
@@ -295,6 +296,14 @@ func (m *model) View() string {
 			lipgloss.NewStyle().Foreground(cBrand).Render(starFrames[int(time.Now().UnixMilli()/150)%len(starFrames)])+" "+shimmer("Looking for local models…", time.Now()))
 	case modePick:
 		return lipgloss.Place(m.w, m.h, lipgloss.Center, lipgloss.Center, m.picker())
+	case modeMenu:
+		return m.mainMenu()
+	case modeSettings:
+		return m.settingsView()
+	case modeResume:
+		return m.resumeView()
+	case modeCaches:
+		return m.cachesView()
 	}
 	// zero-width joiners and emoji selectors make the terminal draw some emoji 2 columns wide where
 	// the width library counts 1: a line then wraps on screen and the frame shifts and garbles

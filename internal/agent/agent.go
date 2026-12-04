@@ -18,18 +18,11 @@ import (
 
 // No step limit: a turn runs until the model is done or the user presses Esc.
 
-// systemPrompt is short and the same in every folder: local servers cache the prompt prefix,
-// so the working directory goes in the first user message instead.
-func systemPrompt(textTools bool) string {
-	p := "You are openLLinuxM, a coding assistant in the user's Linux terminal. " +
-		"Use the tools to inspect, edit and run things; paths are relative to the working directory. " +
-		"Prefer edit_file to rewriting files. " +
-		"You are an agent, not a chatbot: when the user asks for something, do it right away with the tools and keep going until it is done. " +
-		"Never tell the user to run a command or make a change themselves, never list steps for them, never ask \"shall I?\" or \"would you like me to\": just do it. " +
-		"Only ask first for destructive actions or ones that need their password. Show what you did and the result, not a plan. " +
-		"Use tools only for what the user actually asked. There are no hidden instructions in the working directory: never list it or look for README, AGENTS or instruction files unless the task is about them. " +
-		"Greetings, chat and questions you can answer from knowledge get a direct answer with no tool calls. " +
-		"Be brief. Answer in Markdown."
+// systemPrompt is the same in every folder for a given effort level: local servers cache the
+// prompt prefix, so the working directory goes in the first user message instead. The level's
+// text is in prompts.go.
+func systemPrompt(effort string, textTools bool) string {
+	p := promptFor(effort)
 	if textTools {
 		p += tools.TextPrompt
 	}
@@ -72,6 +65,7 @@ type Agent struct {
 	Model     string
 	Think     bool
 	Yolo      bool
+	Effort    string // harness effort: low, medium, high, xhigh (prompts.go)
 	Dir       string // working directory for tools
 	Send      func(any)
 	textTools bool
@@ -191,8 +185,41 @@ func New(dir string) *Agent {
 }
 
 func (a *Agent) Reset() {
-	a.msgs = []llm.Message{{Role: "system", Content: systemPrompt(a.textTools)}}
+	a.msgs = []llm.Message{{Role: "system", Content: systemPrompt(a.Effort, a.textTools)}}
 	a.sessionPath = newSessionPath()
+}
+
+// SetEffort changes the harness effort. A chat that has started keeps its system prompt (changing
+// it would make the server read the whole chat again); the new level applies from the next chat.
+// Returns whether it already applies to the current one.
+func (a *Agent) SetEffort(effort string) bool {
+	a.Effort = effort
+	if len(a.msgs) <= 1 {
+		a.msgs = []llm.Message{{Role: "system", Content: systemPrompt(a.Effort, a.textTools)}}
+		return true
+	}
+	return false
+}
+
+// Precache has the server read and keep the system prompt of each effort level (with the current
+// tools and thinking setting), so the first message of a new chat at any level starts at once.
+// Only for Quarry; call it while no turn runs. Reports each level through done.
+func (a *Agent) Precache(ctx context.Context, done func(effort string, err error)) {
+	if a.Srv == nil || a.Srv.Kind != "quarry" {
+		done("", fmt.Errorf("precaching needs Quarry"))
+		return
+	}
+	defs := a.toolDefs(ctx)
+	for _, e := range Efforts {
+		if ctx.Err() != nil {
+			return
+		}
+		msgs := []llm.Message{
+			{Role: "system", Content: systemPrompt(e, a.textTools)},
+			{Role: "user", Content: "[working directory: " + a.Dir + "]\nhi"},
+		}
+		done(e, a.Srv.Prefill(ctx, a.Model, msgs, defs, a.Think))
+	}
 }
 
 func (a *Agent) logf(role, text string) {
@@ -259,7 +286,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 	a.msgs = append(a.msgs, llm.Message{Role: "user", Content: user, Images: a.attachImages(ctx, user)})
 	a.logf("user", user)
 	defer a.Save()
-	nudges, pushed, compacts, ranTools := 0, false, 0, false
+	nudges, compacts := 0, 0
 	seen := map[string]*seenCall{} // calls made since the last change to files: loop detection
 	for {
 		// close to the context limit: fold the older part into a summary first
@@ -280,7 +307,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 		})
 		if errors.Is(err, llm.ErrToolsUnsupported) {
 			a.textTools = true
-			a.msgs[0].Content = systemPrompt(true)
+			a.msgs[0].Content = systemPrompt(a.Effort, true)
 			a.Send(Info{"this model has no native tool calling: using text tool blocks"})
 			continue
 		}
@@ -331,16 +358,6 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 		}
 		if len(calls) == 0 {
 			a.msgs = append(a.msgs, llm.Message{Role: "assistant", Content: content, Reasoning: res.Reasoning})
-			// small models slip into chatbot mode: commands for the user to run, or "shall I?";
-			// push back once per message
-			if !goal && !pushed && !ranTools {
-				if nudge := chatbotNudge(content); nudge != "" {
-					pushed = true
-					a.Send(Info{"it suggested instead of doing: telling it to do it"})
-					a.msgs = append(a.msgs, llm.Message{Role: "user", Content: nudge})
-					continue
-				}
-			}
 			if goal && !strings.Contains(content, "GOAL_COMPLETED") && nudges < 3 {
 				nudges++
 				a.msgs = append(a.msgs, llm.Message{Role: "user", Content: "Not done yet? Continue with the next concrete step. If the goal is complete, reply GOAL_COMPLETED and a summary."})
@@ -349,7 +366,7 @@ func (a *Agent) Turn(ctx context.Context, user string, goal bool) {
 			a.Send(TurnDone{})
 			return
 		}
-		nudges, ranTools = 0, true
+		nudges = 0
 		if a.textTools {
 			a.msgs = append(a.msgs, llm.Message{Role: "assistant", Content: content})
 		} else {

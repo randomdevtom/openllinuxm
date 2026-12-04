@@ -28,6 +28,10 @@ const (
 	modeDiscover mode = iota
 	modePick
 	modeChat
+	modeMenu     // main menu (at launch, /menu)
+	modeSettings // settings (/settings)
+	modeResume   // pick a saved session
+	modeCaches   // Quarry's cached system prompts
 )
 
 type model struct {
@@ -75,6 +79,19 @@ type model struct {
 	selecting     bool               // ctrl+s: mouse released to the terminal, so text can be selected
 	confirmSel    int                // highlighted choice in the permission prompt
 	slashSel      int                // highlighted command in the slash menu
+
+	menuPending  bool // show the main menu once the model is connected (a fresh start)
+	menuSel      int
+	setSel       int
+	settingsFrom mode // where esc in the settings goes back to
+	pickBack     mode // where the model picker goes back to (0: the chat)
+	resumeSel    int
+	sessions     []agent.SessionInfo
+	caches       []llm.PromptCache
+	cachesErr    string
+	precaching   bool
+	precacheDone []string
+	precacheNote string
 }
 
 var debugLog *os.File
@@ -111,6 +128,8 @@ func New(a *agent.Agent, cfg *config.Config) tea.Model {
 	sp.Style = lipgloss.NewStyle().Foreground(cAccent)
 	m := &model{agent: a, cfg: cfg, ta: ta, spin: sp, vp: viewport.New(80, 20), showThink: cfg.ShowThinking}
 	m.replay()
+	// a fresh start opens the main menu; a continued session (-c, -resume) or -compact goes straight to the chat
+	m.menuPending = len(a.Messages()) <= 1 && AutoSubmit == ""
 	return m
 }
 
@@ -289,6 +308,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, tea.Batch(m.statsCmd(), tea.Tick(2*time.Second, func(time.Time) tea.Msg { return statsTick{} }))
+
+	case precacheMsg:
+		m.onPrecache(msg)
+		return m, nil
+
+	case cachesMsg:
+		m.caches, m.cachesErr = msg.list, ""
+		if msg.err != nil {
+			m.cachesErr = "could not read Quarry's prompt cache: " + msg.err.Error()
+		}
+		if m.caches == nil && msg.err == nil {
+			m.caches = []llm.PromptCache{}
+		}
+		return m, nil
 
 	case typedTick:
 		m.typeAhead(msg.seq)

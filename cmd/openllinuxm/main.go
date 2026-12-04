@@ -74,6 +74,10 @@ func main() {
 	}
 	a := agent.New(wd)
 	a.Think, a.Yolo = cfg.Think, *yolo
+	if cfg.Effort == "" {
+		cfg.Effort = agent.EffortMedium
+	}
+	a.SetEffort(cfg.Effort)
 	if *importLog != "" {
 		since, err := time.Parse(time.RFC3339, *importLog)
 		if err != nil {
