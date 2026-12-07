@@ -351,13 +351,28 @@ func (m *model) resumeView() string {
 	if len(m.sessions) == 0 {
 		rows = append(rows, sDim.Render("no saved sessions"))
 	}
-	start := max(0, m.resumeSel-(m.h-14))
-	for i := start; i < len(m.sessions) && len(rows) < m.h-6; i++ {
-		s := m.sessions[i]
-		note := fmt.Sprintf("%s · %d msgs · %s", s.Saved.Format("Jan 2 15:04"), s.N, agent.Tildify(s.Dir))
-		rows = append(rows, m.menuLine(i == m.resumeSel, truncate(s.Title, 50), note))
+	// one line per session, never wrapped: the box is at most 84 wide (border 2, padding 6)
+	inner := min(m.w-2, 84) - 8
+	// rows that fit: screen height minus box border/padding, title, blank lines and footer
+	vis := max(3, min(len(m.sessions), m.h-12))
+	start := 0
+	if m.resumeSel >= vis {
+		start = m.resumeSel - vis + 1
 	}
-	rows = append(rows, "", sFaint.Render("↑↓ move · enter resume · esc back"))
+	for i := start; i < len(m.sessions) && i < start+vis; i++ {
+		s := m.sessions[i]
+		note := fmt.Sprintf("%s · %d msgs", s.Saved.Format("Jan 2 15:04"), s.N)
+		if dir := agent.Tildify(s.Dir); len(note)+3+len(dir) <= inner/2 {
+			note += " · " + dir
+		}
+		title := truncate(s.Title, max(10, inner-4-len([]rune(note))))
+		rows = append(rows, m.menuLine(i == m.resumeSel, title, note))
+	}
+	foot := "↑↓ move · enter resume · esc back"
+	if len(m.sessions) > vis {
+		foot = fmt.Sprintf("%d/%d · ", m.resumeSel+1, len(m.sessions)) + foot
+	}
+	rows = append(rows, "", sFaint.Render(foot))
 	return m.menuBox(rows)
 }
 

@@ -163,7 +163,10 @@ func (a *Agent) Compact(ctx context.Context) (int, error) {
 	// fall back to a clipped transcript.
 	summary := ""
 	inline := append(append([]llm.Message(nil), a.msgs...), llm.Message{Role: "user", Content: inlineSummaryPrompt})
-	if res, err := a.Srv.Chat(ctx, a.Model, inline, a.toolDefs(ctx), false, func(llm.StreamEvent) {}); err == nil &&
+	// same thinking setting as the chat: Qwen's template puts it in the first line of the prompt,
+	// so turning it off here would change the prompt from its start and the server would read
+	// the whole conversation again
+	if res, err := a.Srv.Chat(ctx, a.Model, inline, a.toolDefs(ctx), a.Think, func(llm.StreamEvent) {}); err == nil &&
 		len(res.ToolCalls) == 0 && !tooLong(nil, res) {
 		summary = strings.TrimSpace(res.Content)
 	} else if ctx.Err() != nil {
