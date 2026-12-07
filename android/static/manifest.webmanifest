@@ -1,0 +1,12 @@
+{
+  "name": "openLLinuxM",
+  "short_name": "openLLinuxM",
+  "description": "openLLinuxM on Android, via Tailscale",
+  "display": "standalone",
+  "background_color": "#0a0e14",
+  "theme_color": "#0a0e14",
+  "start_url": "/",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

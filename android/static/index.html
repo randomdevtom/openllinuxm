@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0a0e14">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <title>openLLinuxM</title>
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">
+      <img class="logo" src="/icon.svg" alt="">
+      <div class="brand-text">
+        <h1>openLLinuxM</h1>
+        <p id="status" class="status"><span class="dot"></span><span class="label">connecting…</span></p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="chat" role="tab">Chat</button>
+      <button class="tab" data-tab="live" role="tab">Live<span id="live-dot" class="tab-dot"></span></button>
+    </nav>
+  </header>
+
+  <!-- ================= Chat ================= -->
+  <section id="view-chat" class="view active">
+    <div class="toolbar">
+      <select id="model" title="Model"></select>
+      <label class="toggle" title="Let the model think before answering (slower, better on hard tasks)">
+        <input type="checkbox" id="think"><span>Think</span>
+      </label>
+      <button id="newchat" class="ghost" title="New chat">New chat</button>
+    </div>
+    <main id="chat" class="scroll">
+      <div id="empty" class="empty">
+        <img src="/icon.svg" alt="" class="empty-logo">
+        <p class="empty-title">Ask anything</p>
+        <p class="empty-sub">Files and commands run on your Linux box, inside the workspace folder.</p>
+      </div>
+    </main>
+    <div id="runbar" class="runbar hidden"><span class="spinner"></span><span id="runtext">thinking…</span></div>
+    <footer id="composer">
+      <textarea id="input" rows="1" placeholder="Message openLLinuxM" autocomplete="off"></textarea>
+      <button id="send" title="Send" aria-label="Send">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6 3.4 10.2 15 12 3.4 13.8z"/></svg>
+      </button>
+    </footer>
+  </section>
+
+  <!-- ================= Live ================= -->
+  <section id="view-live" class="view">
+    <div id="live-head" class="live-head">
+      <div class="live-row"><span id="live-state" class="pill">…</span><span id="live-meta" class="live-meta"></span></div>
+      <div id="live-progress" class="progress hidden"><div class="bar"></div></div>
+    </div>
+    <main id="live" class="scroll">
+      <div class="empty"><p class="empty-sub">Loading the desktop session…</p></div>
+    </main>
+    <div id="live-now" class="live-now hidden">
+      <div class="live-now-head"><span class="spinner"></span><span id="live-now-title">Writing</span><button id="live-now-toggle" class="ghost small">hide</button></div>
+      <pre id="live-now-text"></pre>
+    </div>
+    <button id="jump" class="jump hidden" aria-label="Jump to latest">↓ latest</button>
+  </section>
+
+  <script src="/app.js"></script>
+</body>
+</html>

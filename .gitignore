@@ -1,2 +1,5 @@
 /openllinuxm
 /dist/
+android/workspace/
+android/server.log
+android/__pycache__/
